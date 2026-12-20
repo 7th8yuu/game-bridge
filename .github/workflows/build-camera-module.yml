@@ -1,0 +1,72 @@
+name: Build camera module
+
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "vendor OTA zip (vendor.new.dat.br + vendor.transfer.list)"
+        required: true
+        default: "https://github.com/7th8yuu/game-bridge/releases/download/loll/ROM.zip"
+      patches_file:
+        description: "Patch description in this repo"
+        required: true
+        default: "patches/camera_50mp.json"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends brotli erofs-utils
+
+      - name: Download vendor OTA
+        env:
+          ROM_URL: ${{ inputs.rom_url }}
+        run: |
+          case "$ROM_URL" in
+            https://github.com/*|https://release-assets.githubusercontent.com/*) ;;
+            *) echo "rom_url must be a GitHub https URL" >&2; exit 1 ;;
+          esac
+          curl -fL --retry 3 -o ROM.zip "$ROM_URL"
+          mkdir rom
+          unzip -q ROM.zip -d rom
+          ls -l rom
+
+      - name: Rebuild vendor image
+        run: |
+          brotli -d -o rom/vendor.new.dat rom/vendor.new.dat.br
+          python3 tools/sdat2img.py rom/vendor.transfer.list rom/vendor.new.dat vendor.img
+          rm rom/vendor.new.dat
+
+      - name: Extract vendor and build module
+        env:
+          PATCHES_FILE: ${{ inputs.patches_file }}
+        run: |
+          mkdir vendor_root
+          if sudo mount -t erofs -o loop,ro vendor.img vendor_root 2>/dev/null; then
+            echo "mounted erofs"
+          else
+            echo "mount failed, extracting with fsck.erofs"
+            fsck.erofs --extract=vendor_root vendor.img
+          fi
+          python3 tools/build_module.py \
+            --vendor-dir vendor_root \
+            --patches "$PATCHES_FILE" \
+            --template module_template \
+            --out-dir out
+          mountpoint -q vendor_root && sudo umount vendor_root || true
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-module
+          path: out/*.zip
+          if-no-files-found: error

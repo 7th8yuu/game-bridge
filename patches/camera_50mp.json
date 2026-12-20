@@ -1,0 +1,12 @@
+{
+  "module": {
+    "id": "a05_camera_50mp",
+    "name": "A05 camera 50MP (experimental)",
+    "version": "0.0.1",
+    "versionCode": 1,
+    "author": "7th8yuu",
+    "description": "Replaces patched camera HAL libraries from /vendor. Remove the module to restore stock."
+  },
+  "target_models": ["SM-A055F"],
+  "libs": []
+}
