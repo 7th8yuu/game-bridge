@@ -68,6 +68,16 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=PhotonCamera module build"
 
+      - name: Fetch Gradle (retry, the download sometimes returns 403)
+        working-directory: photon
+        run: |
+          for i in 1 2 3 4 5; do
+            ./gradlew --version --no-daemon && exit 0
+            echo "attempt $i failed, waiting" >&2
+            sleep $((i * 20))
+          done
+          exit 1
+
       - name: Build APK (default flavor, release)
         working-directory: photon
         run: |
