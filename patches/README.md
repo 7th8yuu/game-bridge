@@ -15,8 +15,10 @@ It only makes the HAL **advertise** 8160x6120. Nobody has tested whether the res
 the camera pipeline (sensor mode choice, remosaic, ISP) can actually capture at that
 size. If an app picks 8160x6120 and fails, that is the next thing to look at.
 
-Side effect: the 3264x2448 (8MP) option disappears, and apps that default to the
-largest JPEG will now default to 8160x6120.
+Side effect: apps that default to the largest JPEG now pick 8160x6120. On a real
+phone (SM-A055F) the HAL did not manage to save a capture at that size, and WingCam
+stopped saving photos, so the module is not usable as is. The 3264x2448 option is
+still listed (only 8160x6120 is added).
 
 ## Checking it
 

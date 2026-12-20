@@ -1,0 +1,146 @@
+name: Build PhotonCamera module
+
+on:
+  workflow_dispatch:
+    inputs:
+      photon_repo:
+        description: "PhotonCamera source repo (owner/name)"
+        required: true
+        default: "bjzhou/PhotonCamera"
+      photon_ref:
+        description: "Branch, tag or commit to build"
+        required: true
+        default: "0c11ad701a17342c6292167604c7ee35a27b3a18"
+      draft_release:
+        description: "Also put the result in a draft release"
+        type: boolean
+        default: true
+
+# The build runs third-party Gradle code, so it gets a read-only token and no
+# stored credentials. Publishing happens in a separate job.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+      sha: ${{ steps.src.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check source repo name
+        env:
+          REPO: ${{ inputs.photon_repo }}
+        run: |
+          echo "$REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || { echo "bad repo name" >&2; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.photon_repo }}
+          ref: ${{ inputs.photon_ref }}
+          path: photon
+          persist-credentials: false
+
+      - id: src
+        run: echo "sha=$(git -C photon rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The project asks for an Amazon JDK 21 daemon.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - name: Android SDK parts
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36"
+
+      - name: Throwaway signing key
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/photon.jks" \
+            -storepass photontmp -keypass photontmp -alias photon \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=PhotonCamera module build"
+
+      - name: Build APK (default flavor, release)
+        working-directory: photon
+        run: |
+          ./gradlew assembleDefaultRelease --no-daemon --stacktrace \
+            -PRELEASE_STORE_FILE="$RUNNER_TEMP/photon.jks" \
+            -PRELEASE_STORE_PASSWORD=photontmp \
+            -PRELEASE_KEY_ALIAS=photon \
+            -PRELEASE_KEY_PASSWORD=photontmp
+
+      - name: Find and verify APK
+        id: pkg
+        env:
+          SRC_SHA: ${{ steps.src.outputs.sha }}
+        run: |
+          APK="$(find photon/app/build/outputs/apk/default/release -name '*.apk' | head -n 1)"
+          [ -n "$APK" ] || { echo "no APK produced" >&2; exit 1; }
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          BADGING="$("$BT/aapt2" dump badging "$APK" | head -n 1)"
+          echo "$BADGING"
+          echo "package=$(echo "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p")" >> "$GITHUB_OUTPUT"
+          echo "vcode=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")" >> "$GITHUB_OUTPUT"
+          VNAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          echo "version=${VNAME}-$(echo "$SRC_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          ls -l "$APK"
+
+      - name: Package module
+        env:
+          APK: ${{ steps.pkg.outputs.apk }}
+          PKG: ${{ steps.pkg.outputs.package }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          VCODE: ${{ steps.pkg.outputs.vcode }}
+          SRC: ${{ inputs.photon_repo }}@${{ steps.src.outputs.sha }}
+        run: |
+          python3 tools/build_photon_module.py \
+            --apk "$APK" \
+            --template photon_module \
+            --out-dir out \
+            --package "$PKG" \
+            --version "$VERSION" \
+            --version-code "$VCODE" \
+            --source "$SRC"
+          ( cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt )
+          unzip -l out/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photon-module
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ inputs.draft_release }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: photon-module
+          path: out
+
+      - name: Draft release (not public until you publish it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SRC_SHA: ${{ needs.build.outputs.sha }}
+          SRC_REPO: ${{ inputs.photon_repo }}
+        run: |
+          gh release create "photon-module-${GITHUB_RUN_ID}" out/* \
+            --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" \
+            --title "PhotonCamera module $VERSION" \
+            --notes "Built from $SRC_REPO@$SRC_SHA"
