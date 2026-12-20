@@ -6,7 +6,8 @@ generated for that build only).
 
 - `system/app/PhotonCamera/PhotonCamera.apk` is installed as a system app.
 - `customize.sh` finds WingCam on the phone (`pm list packages -f`, then a folder
-  name search) and hides its app folder with a `.replace` marker. Apps outside
+  name search) and hides its app folder: a `.replace` marker for magic mount and the
+  `trusted.overlay.opaque` attribute (also via `REPLACE`) for overlayfs / meta-overlayfs. Apps outside
   `/system`, `/product`, `/system_ext`, `/vendor`, `/odm` (for example `/data`) are
   only reported, with the `pm uninstall` command to run.
 - It does not touch `/vendor` and has nothing to do with the 50MP patch.

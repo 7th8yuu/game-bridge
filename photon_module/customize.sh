@@ -45,12 +45,17 @@ fi
 replace_dir() {
   # $1 = original app folder (e.g. /product/app/WingCam)
   case "$1" in
-    /system/*) T="$MODPATH$1" ;;
-    *)         T="$MODPATH/system$1" ;;
+    /system/*) REL="$1" ;;
+    *)         REL="/system$1" ;;
   esac
+  T="$MODPATH$REL"
   mkdir -p "$T"
-  : > "$T/.replace"
-  setfattr -n trusted.overlay.opaque -v y "$T" 2>/dev/null
+  : > "$T/.replace"                  # magic mount reads this marker
+  # overlayfs (KernelSU meta-overlayfs) needs the opaque attribute instead.
+  setfattr -n trusted.overlay.opaque -v y "$T" 2>/dev/null \
+    || ui_print "! setfattr lỗi, nhờ installer đánh dấu (REPLACE)"
+  # The installer also marks everything listed in REPLACE.
+  REPLACE="$REPLACE $REL"
   chcon --reference="$1" "$T" 2>/dev/null
   chmod 0755 "$T"
 }
