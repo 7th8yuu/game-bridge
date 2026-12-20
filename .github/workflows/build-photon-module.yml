@@ -89,11 +89,20 @@ jobs:
           "$BT/apksigner" verify --verbose --print-certs "$APK"
           BADGING="$("$BT/aapt2" dump badging "$APK" | head -n 1)"
           echo "$BADGING"
-          echo "package=$(echo "$BADGING" | sed -n "s/.*name='\([^']*\)'.*/\1/p")" >> "$GITHUB_OUTPUT"
+          PKGNAME="$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          [ "$PKGNAME" = "com.hinnka.mycamera" ] || echo "::warning::package is $PKGNAME"
+          echo "package=$PKGNAME" >> "$GITHUB_OUTPUT"
           echo "vcode=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")" >> "$GITHUB_OUTPUT"
           VNAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
           echo "version=${VNAME}-$(echo "$SRC_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
           ls -l "$APK"
+
+      - name: Keep the raw APK (in case a later step fails)
+        uses: actions/upload-artifact@v4
+        with:
+          name: photon-apk
+          path: ${{ steps.pkg.outputs.apk }}
+          if-no-files-found: error
 
       - name: Package module
         env:
