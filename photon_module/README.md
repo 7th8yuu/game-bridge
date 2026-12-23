@@ -34,5 +34,8 @@ By default the workflow now builds one module, `a05_camera_50mp_photon`:
   request carries `com.mediatek.control.capture.remosaicenable=1` (still capture only, not preview).
   When off, sizes wider than 5000 px are ignored on MediaTek phones.
 
+With the switch on the still is a single 8160x6120 YUV frame and the capture ImageReader holds 3 buffers
+(not 50): 50 x 75 MB is the whole RAM of a 4 GB phone, and with a 5-frame burst lmkd killed every app.
+
 Whether the HAL really remosaics at that size is not verified. Remove the older modules
 (`a05_camera_50mp`, `photoncamera_replace_wingcam`) before flashing this one.

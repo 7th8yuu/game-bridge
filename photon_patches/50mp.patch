@@ -1,18 +1,46 @@
 diff --git a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
-index a719b41..07cd975 100644
+index a719b41..6b54ff1 100644
 --- a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
 +++ b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
-@@ -101,6 +101,9 @@ sealed interface EnhancedStabilizationFallback {
+@@ -101,6 +101,10 @@ sealed interface EnhancedStabilizationFallback {
  class Camera2Controller(private val context: Context) {
  
      companion object {
 +        private const val MTK_REMOSAIC_KEY = "com.mediatek.control.capture.remosaicenable"
 +        private const val NON_50MP_MAX_WIDTH = 5000
 +        private const val FULL_RES_MIN_WIDTH = 6000
++        private const val FULL_RES_READER_MAX_IMAGES = 3
          private const val TAG = "Camera2Controller"
  
          // 自定义错误代码
-@@ -3462,7 +3465,9 @@ class Camera2Controller(private val context: Context) {
+@@ -954,9 +958,9 @@ class Camera2Controller(private val context: Context) {
+         val requested = frameCount - cachedFrames.size
+         check(requested >= 0)
+         var occupied = openImagesCount.get() + reservedImageCount()
+-        while (occupied + requested > CAPTURE_READER_MAX_IMAGES) {
++        while (occupied + requested > imageReaderMaxImages) {
+             if (!rawZslCache.evictOldest()) {
+-                PLog.w(TAG, "Capture rejected: occupied=$occupied requested=$requested capacity=$CAPTURE_READER_MAX_IMAGES")
++                PLog.w(TAG, "Capture rejected: occupied=$occupied requested=$requested capacity=$imageReaderMaxImages")
+                 return null
+             }
+             occupied = openImagesCount.get() + reservedImageCount()
+@@ -1577,7 +1581,13 @@ class Camera2Controller(private val context: Context) {
+         }
+     }
+ 
+-    private fun resolveImageReaderMaxImages(): Int = CAPTURE_READER_MAX_IMAGES
++    private fun resolveImageReaderMaxImages(captureSize: Size, captureFormat: Int): Int {
++        // 50 buffers of 8160x6120 YUV would be 3.7 GB; one frame needs only a few.
++        val fullResolutionYuv = state.value.use50mp &&
++            captureSize.width >= FULL_RES_MIN_WIDTH &&
++            (captureFormat == ImageFormat.YUV_420_888 || captureFormat == ImageFormat.YCBCR_P010)
++        return if (fullResolutionYuv) FULL_RES_READER_MAX_IMAGES else CAPTURE_READER_MAX_IMAGES
++    }
+ 
+     private fun captureImageRequestCount(state: CameraState, reader: ImageReader): Int = when {
+         shouldUseJpgMaxHdrCapture(state, isRawCaptureReader(reader)) && !shouldUseMultiFrameTorch(state) ->
+@@ -3462,7 +3472,9 @@ class Camera2Controller(private val context: Context) {
                          outputCharacteristicsForStreams,
                          aspectRatio,
                          captureFormat,
@@ -23,7 +51,16 @@ index a719b41..07cd975 100644
                      )
                  }
                  val captureSize = ultraProfile?.captureSize ?: rawOutput?.size ?: captureSizeSelection!!.size
-@@ -5179,6 +5184,11 @@ class Camera2Controller(private val context: Context) {
+@@ -3491,7 +3503,7 @@ class Camera2Controller(private val context: Context) {
+                     currentCaptureSize = captureSize
+                 )
+ 
+-                val readerMaxImages = resolveImageReaderMaxImages()
++                val readerMaxImages = resolveImageReaderMaxImages(captureSize, captureFormat)
+                 imageReaderMaxImages = readerMaxImages
+ 
+                 PLog.d(
+@@ -5179,6 +5191,11 @@ class Camera2Controller(private val context: Context) {
          if (ultraProfile == null) {
              applyVendorCaptureSettings(builder, isCapture)
              applyCustomVendorCaptureRequestKeys(builder, isCapture)
@@ -35,7 +72,7 @@ index a719b41..07cd975 100644
          } else if (!isCapture) {
              ultraProfile.applyPreviewParameters(builder)
          }
-@@ -5350,6 +5360,27 @@ class Camera2Controller(private val context: Context) {
+@@ -5350,6 +5367,27 @@ class Camera2Controller(private val context: Context) {
          }
      }
  
@@ -63,7 +100,7 @@ index a719b41..07cd975 100644
      private fun applyCustomVendorCaptureRequestKeys(
          builder: CaptureRequest.Builder,
          isCapture: Boolean
-@@ -10662,6 +10693,21 @@ class Camera2Controller(private val context: Context) {
+@@ -10662,6 +10700,21 @@ class Camera2Controller(private val context: Context) {
          _state.value = _state.value.copy(useP010 = enabled)
      }
  
@@ -85,8 +122,17 @@ index a719b41..07cd975 100644
      fun setUseP3ColorSpace(enabled: Boolean) {
          _state.value = _state.value.copy(useP3ColorSpace = enabled)
      }
+@@ -10800,7 +10853,7 @@ class Camera2Controller(private val context: Context) {
+ 
+     private fun checkBurstCaptureContinue(photoCaptureOptions: PhotoCaptureOptions) {
+         if (!state.value.burstCapturing) return
+-        if (CAPTURE_READER_MAX_IMAGES - openImagesCount.get() - reservedImageCount() < BURST_CAPTURE_BATCH_SIZE) {
++        if (imageReaderMaxImages - openImagesCount.get() - reservedImageCount() < BURST_CAPTURE_BATCH_SIZE) {
+             burstCapturing = false
+             _state.update { it.copy(burstCapturing = false, isCapturing = false) }
+             resetPreviewAfterCapture()
 diff --git a/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt b/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
-index 88dea51..fc80251 100644
+index 88dea51..165f3ca 100644
 --- a/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
 +++ b/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
 @@ -408,6 +408,7 @@ data class CameraState(
@@ -97,6 +143,27 @@ index 88dea51..fc80251 100644
      val useP3ColorSpace: Boolean = false,
      val isP010Supported: Boolean = false,
      val burstCapturing: Boolean = false,
+@@ -474,11 +475,19 @@ data class CameraState(
+     val isAutoExposure: Boolean
+         get() = isIsoAuto && isShutterSpeedAuto && isApertureAuto
+ 
++    /**
++     * 50MP still (YUV, 8160 px wide): exactly one frame. Several 75 MB frames plus the
++     * MediaTek remosaic work do not fit in a 4 GB phone and lmkd kills every app.
++     */
++    val isFullResolutionStill: Boolean
++        get() = use50mp && !useRaw && !ultraHighResolutionEnabled && currentCaptureSize.width >= 6000
++
+     val isMultiFrameEnabled: Boolean
+         get() = if (ultraHighResolutionEnabled) {
+             normalizedUltraHighResolutionFrameCount > 1
+         } else {
+-            multiFrameOutputScale != null &&
++            !isFullResolutionStill &&
++                multiFrameOutputScale != null &&
+                 (!useRaw || (isRawSupported && isRawMultiFrameSupported && normalizedHdrPlusFrameCount > 1))
+         }
+ 
 diff --git a/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt b/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt
 index 87a32e2..ce2db56 100644
 --- a/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt
