@@ -1,0 +1,207 @@
+diff --git a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
+index a719b41..07cd975 100644
+--- a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
++++ b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
+@@ -101,6 +101,9 @@ sealed interface EnhancedStabilizationFallback {
+ class Camera2Controller(private val context: Context) {
+ 
+     companion object {
++        private const val MTK_REMOSAIC_KEY = "com.mediatek.control.capture.remosaicenable"
++        private const val NON_50MP_MAX_WIDTH = 5000
++        private const val FULL_RES_MIN_WIDTH = 6000
+         private const val TAG = "Camera2Controller"
+ 
+         // 自定义错误代码
+@@ -3462,7 +3465,9 @@ class Camera2Controller(private val context: Context) {
+                         outputCharacteristicsForStreams,
+                         aspectRatio,
+                         captureFormat,
+-                        includeHighResolution = highResolutionProfile !in failedHighResolutionCaptureProfiles
++                        includeHighResolution = highResolutionProfile !in failedHighResolutionCaptureProfiles,
++                        // MediaTek: with the 50MP switch off, ignore the 8160-wide full-resolution sizes.
++                        maxWidth = if (isMediaTekDevice() && !state.value.use50mp) NON_50MP_MAX_WIDTH else null
+                     )
+                 }
+                 val captureSize = ultraProfile?.captureSize ?: rawOutput?.size ?: captureSizeSelection!!.size
+@@ -5179,6 +5184,11 @@ class Camera2Controller(private val context: Context) {
+         if (ultraProfile == null) {
+             applyVendorCaptureSettings(builder, isCapture)
+             applyCustomVendorCaptureRequestKeys(builder, isCapture)
++            if (isCapture && !isRawCapture && currentState.use50mp &&
++                currentState.currentCaptureSize.width >= FULL_RES_MIN_WIDTH
++            ) {
++                applyRemosaicRequest(builder)
++            }
+         } else if (!isCapture) {
+             ultraProfile.applyPreviewParameters(builder)
+         }
+@@ -5350,6 +5360,27 @@ class Camera2Controller(private val context: Context) {
+         }
+     }
+ 
++    private fun isMediaTekDevice(): Boolean {
++        return Build.HARDWARE.startsWith("mt", ignoreCase = true) ||
++            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
++                Build.SOC_MANUFACTURER.contains("mediatek", ignoreCase = true))
++    }
++
++    /** Ask the MediaTek HAL to remosaic the quad-Bayer sensor for this still capture only. */
++    private fun applyRemosaicRequest(builder: CaptureRequest.Builder) {
++        try {
++            builder.set(CaptureRequest.Key(MTK_REMOSAIC_KEY, Byte::class.java), 1.toByte())
++            PLog.d(TAG, "Applied 50MP remosaic key (u8): $MTK_REMOSAIC_KEY=1")
++        } catch (e: Exception) {
++            try {
++                builder.set(CaptureRequest.Key(MTK_REMOSAIC_KEY, Int::class.java), 1)
++                PLog.d(TAG, "Applied 50MP remosaic key (int32): $MTK_REMOSAIC_KEY=1")
++            } catch (e2: Exception) {
++                PLog.w(TAG, "Failed to apply 50MP remosaic key: $MTK_REMOSAIC_KEY", e2)
++            }
++        }
++    }
++
+     private fun applyCustomVendorCaptureRequestKeys(
+         builder: CaptureRequest.Builder,
+         isCapture: Boolean
+@@ -10662,6 +10693,21 @@ class Camera2Controller(private val context: Context) {
+         _state.value = _state.value.copy(useP010 = enabled)
+     }
+ 
++    fun setUse50mp(enabled: Boolean) {
++        if (_state.value.use50mp == enabled) return
++        _state.value = _state.value.copy(use50mp = enabled)
++        // The capture size changes, so the photo session needs a new ImageReader.
++        val texture = previewSurfaceTexture ?: return
++        val handler = cameraHandler ?: return
++        if (!_state.value.captureMode.isPhoto) return
++        val generation = cameraOpenGeneration
++        handler.post {
++            if (generation == cameraOpenGeneration && previewSurfaceTexture === texture) {
++                openCamera(texture)
++            }
++        }
++    }
++
+     fun setUseP3ColorSpace(enabled: Boolean) {
+         _state.value = _state.value.copy(useP3ColorSpace = enabled)
+     }
+diff --git a/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt b/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
+index 88dea51..fc80251 100644
+--- a/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
++++ b/app/src/main/java/com/hinnka/mycamera/camera/CameraState.kt
+@@ -408,6 +408,7 @@ data class CameraState(
+     val isCapturingLivePhoto: Boolean = false,
+     val applyUltraHDR: Boolean = true,
+     val useP010: Boolean = false,
++    val use50mp: Boolean = false,
+     val useP3ColorSpace: Boolean = false,
+     val isP010Supported: Boolean = false,
+     val burstCapturing: Boolean = false,
+diff --git a/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt b/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt
+index 87a32e2..ce2db56 100644
+--- a/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt
++++ b/app/src/main/java/com/hinnka/mycamera/camera/CameraUtils.kt
+@@ -130,7 +130,8 @@ object CameraUtils {
+         characteristics: CameraCharacteristics,
+         aspectRatio: AspectRatio,
+         format: Int = ImageFormat.YUV_420_888,
+-        includeHighResolution: Boolean = true
++        includeHighResolution: Boolean = true,
++        maxWidth: Int? = null
+     ): CaptureSizeSelection {
+         val fallback = CaptureSizeSelection(Size(1920, 1080), false, null, null)
+         return try {
+@@ -140,7 +141,12 @@ object CameraUtils {
+             val standardSizes = map.getOutputSizes(outputFormat)?.toList().orEmpty()
+             val highResolutionSizes = getHighResolutionOutputSizes(map, outputFormat)
+                 .filterNot { it in standardSizes }
+-            val candidates = if (includeHighResolution) standardSizes + highResolutionSizes else standardSizes
++            val allCandidates = if (includeHighResolution) standardSizes + highResolutionSizes else standardSizes
++            // Optional width cap (used to keep a 50MP-advertising sensor on its normal size).
++            val candidates = maxWidth
++                ?.let { cap -> allCandidates.filter { it.width <= cap } }
++                ?.takeIf { it.isNotEmpty() }
++                ?: allCandidates
+             val size = chooseCaptureSize(candidates, aspectRatio.getValue(true)) ?: return fallback
+             CaptureSizeSelection(
+                 size = size,
+diff --git a/app/src/main/java/com/hinnka/mycamera/data/DeviceConfiguration.kt b/app/src/main/java/com/hinnka/mycamera/data/DeviceConfiguration.kt
+index 4143f98..d78874d 100644
+--- a/app/src/main/java/com/hinnka/mycamera/data/DeviceConfiguration.kt
++++ b/app/src/main/java/com/hinnka/mycamera/data/DeviceConfiguration.kt
+@@ -247,6 +247,7 @@ internal object DeviceConfigurationFields {
+         mapField("raw_noise_profile_ids_by_lens", json = true, validateEntry = ::text),
+         stringField("raw_color_engine", choice(*RawRenderingEngine.entries.map { it.name }.toTypedArray())),
+         booleanField("use_p010"),
++        booleanField("use_50mp"),
+         booleanField("use_p3_color_space"),
+         booleanField("oppo_super_stabilization_enabled"),
+         stringField("video_audio_input_id"),
+diff --git a/app/src/main/java/com/hinnka/mycamera/data/UserPreferences.kt b/app/src/main/java/com/hinnka/mycamera/data/UserPreferences.kt
+index 3189269..1bc23cb 100644
+--- a/app/src/main/java/com/hinnka/mycamera/data/UserPreferences.kt
++++ b/app/src/main/java/com/hinnka/mycamera/data/UserPreferences.kt
+@@ -208,6 +208,7 @@ class UserPreferences internal constructor(
+     var autoRotateEnabled by bool("auto_rotate_enabled", true)  // App 内界面元素是否跟随设备方向自适应旋转
+     var applyUltraHDR by bool("apply_ultra_hdr", false)  // 是否应用 Ultra HDR 策略
+     var useP010 by bool("use_p010", false)
++    var use50mp by bool("use_50mp", false)  // 50MP: full-resolution still + MediaTek remosaic request
+     var useP3ColorSpace by bool("use_p3_color_space", false)
+     var videoAudioInputId by string("video_audio_input_id", VIDEO_AUDIO_INPUT_AUTO)
+     var videoTorchEnabled by bool("video_torch_enabled", false)
+diff --git a/app/src/main/java/com/hinnka/mycamera/ui/settings/SettingsScreen.kt b/app/src/main/java/com/hinnka/mycamera/ui/settings/SettingsScreen.kt
+index 68a7e68..aee6837 100644
+--- a/app/src/main/java/com/hinnka/mycamera/ui/settings/SettingsScreen.kt
++++ b/app/src/main/java/com/hinnka/mycamera/ui/settings/SettingsScreen.kt
+@@ -391,6 +391,7 @@ fun SettingsScreen(
+     val useHeicExport by preferenceValue { it.useHeicExport }
+     val useJpeg444Export by preferenceValue { it.useJpeg444Export }
+     var useP010 by rememberPreference(UserPreferences::useP010)
++    var use50mp by rememberPreference(UserPreferences::use50mp)
+     val useP3ColorSpace by preferenceValue { it.useP3ColorSpace }
+     val ultraHdrGainMapEnabled by preferenceValue { it.ultraHdrGainMapEnabled }
+     var useHdrScreenMode by rememberPreference(UserPreferences::useHdrScreenMode)
+@@ -2131,6 +2132,18 @@ fun SettingsScreen(
+                             onLevelSelected = { edgeLevel = it }
+                         )
+ 
++                        HorizontalDivider(
++                            color = Color.White.copy(alpha = 0.1f),
++                            modifier = Modifier.padding(vertical = 12.dp)
++                        )
++
++                        SwitchSettingItem(
++                            title = stringResource(R.string.settings_use_50mp),
++                            description = stringResource(R.string.settings_use_50mp_description),
++                            checked = use50mp,
++                            onCheckedChange = { use50mp = it }
++                        )
++
+                         if (state.isP010Supported) {
+                             HorizontalDivider(
+                                 color = Color.White.copy(alpha = 0.1f),
+diff --git a/app/src/main/java/com/hinnka/mycamera/viewmodel/CameraViewModel.kt b/app/src/main/java/com/hinnka/mycamera/viewmodel/CameraViewModel.kt
+index 475d71c..7a7a0bd 100644
+--- a/app/src/main/java/com/hinnka/mycamera/viewmodel/CameraViewModel.kt
++++ b/app/src/main/java/com/hinnka/mycamera/viewmodel/CameraViewModel.kt
+@@ -1979,6 +1979,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application)
+         syncPreference({ it.rawPreviewStream }, cameraController::setRawPreviewStream)
+         syncPreference({ it.rawLensShadingCorrectionEnabled }, cameraController::setRawPreviewLensShadingCorrectionEnabled)
+         syncPreference({ it.useP010 }, cameraController::setUseP010)
++        syncPreference({ it.use50mp }, cameraController::setUse50mp)
+         syncPreference({ it.useP3ColorSpace }, cameraController::setUseP3ColorSpace)
+         syncPreference({ it.videoAudioInputId }, cameraController::setVideoAudioInputId)
+         syncPreference({ it.videoTorchEnabled }, cameraController::setVideoTorchEnabled)
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 0712376..f47b34c 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1055,6 +1055,8 @@
+     <string name="settings_cfa_correction_8x8_grbg">8x8 GRBG</string>
+     <string name="settings_cfa_correction_8x8_gbrg">8x8 GBRG</string>
+     <string name="settings_cfa_correction_8x8_bggr">8x8 BGGR</string>
++    <string name="settings_use_50mp">50MP (full resolution)</string>
++    <string name="settings_use_50mp_description">Shoot at the sensor\'s full 8160x6120 size and ask the MediaTek camera HAL to remosaic. Needs the 50MP camera module and RAW turned off (Photo mode). Takes effect right away.</string>
+     <string name="settings_use_p010">P010 (10-bit YUV)</string>
+     <string name="settings_use_p010_description">Enable 10-bit YUV output for better image data precision. Effective on supported devices when RAW is disabled.</string>
+     <string name="settings_use_p3_color_space">P3 Color Space</string>

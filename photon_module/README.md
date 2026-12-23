@@ -22,3 +22,17 @@ during boot.
 Notes: the `default` flavor has Tencent Bugly crash reporting and its own update
 check; it needs no purchase. This module does not add 50MP capture: the camera HAL
 decides which sizes can be captured.
+
+## Full module (HAL patch + app + 50MP switch)
+
+By default the workflow now builds one module, `a05_camera_50mp_photon`:
+
+- the camera HAL patch (`patches/camera_50mp.json`) that adds 8160x6120 JPEG/YUV sizes,
+- PhotonCamera as a system app, WingCam hidden (same as above),
+- `photon_patches/50mp.patch` applied to the PhotonCamera source: a **"50MP (full resolution)"**
+  switch in Settings. When on (Photo mode, RAW off) the still capture uses 8160x6120 and the
+  request carries `com.mediatek.control.capture.remosaicenable=1` (still capture only, not preview).
+  When off, sizes wider than 5000 px are ignored on MediaTek phones.
+
+Whether the HAL really remosaics at that size is not verified. Remove the older modules
+(`a05_camera_50mp`, `photoncamera_replace_wingcam`) before flashing this one.

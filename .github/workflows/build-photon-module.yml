@@ -15,6 +15,18 @@ on:
         description: "Also put the result in a draft release"
         type: boolean
         default: true
+      patch_50mp:
+        description: "Apply photon_patches/50mp.patch (50MP switch in settings)"
+        type: boolean
+        default: true
+      merge_hal:
+        description: "Also build the camera HAL patch and merge it into the module"
+        type: boolean
+        default: true
+      rom_url:
+        description: "vendor OTA zip for the HAL patch"
+        required: true
+        default: "https://github.com/7th8yuu/game-bridge/releases/download/loll/ROM.zip"
 
 # The build runs third-party Gradle code, so it gets a read-only token and no
 # stored credentials. Publishing happens in a separate job.
@@ -22,7 +34,66 @@ permissions:
   contents: read
 
 jobs:
+  hal:
+    if: ${{ inputs.merge_hal }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends brotli erofs-utils
+
+      - name: Download vendor OTA
+        env:
+          ROM_URL: ${{ inputs.rom_url }}
+        run: |
+          case "$ROM_URL" in
+            https://github.com/*|https://release-assets.githubusercontent.com/*) ;;
+            *) echo "rom_url must be a GitHub https URL" >&2; exit 1 ;;
+          esac
+          curl -fL --retry 3 -o ROM.zip "$ROM_URL"
+          mkdir rom
+          unzip -q ROM.zip -d rom
+          ls -l rom
+
+      - name: Rebuild vendor image
+        run: |
+          brotli -d -o rom/vendor.new.dat rom/vendor.new.dat.br
+          python3 tools/sdat2img.py rom/vendor.transfer.list rom/vendor.new.dat vendor.img
+          rm rom/vendor.new.dat
+
+      - name: Extract vendor and build HAL patch
+        run: |
+          mkdir vendor_root
+          if sudo mount -t erofs -o loop,ro vendor.img vendor_root 2>/dev/null; then
+            echo "mounted erofs"
+          else
+            echo "mount failed, extracting with fsck.erofs"
+            fsck.erofs --extract=vendor_root vendor.img
+          fi
+          python3 tools/build_module.py \
+            --vendor-dir vendor_root \
+            --patches patches/camera_50mp.json \
+            --template module_template \
+            --out-dir hal_out
+          mountpoint -q vendor_root && sudo umount vendor_root || true
+          ls -l hal_out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hal-module
+          path: hal_out/*.zip
+          if-no-files-found: error
+
   build:
+    needs: hal
+    # Run even when the HAL job was skipped, but not when it failed.
+    if: ${{ !cancelled() && (needs.hal.result == 'success' || needs.hal.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     outputs:
@@ -48,6 +119,13 @@ jobs:
 
       - id: src
         run: echo "sha=$(git -C photon rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Apply 50MP switch patch
+        if: ${{ inputs.patch_50mp }}
+        run: |
+          git -C photon apply --check "$GITHUB_WORKSPACE/photon_patches/50mp.patch"
+          git -C photon apply "$GITHUB_WORKSPACE/photon_patches/50mp.patch"
+          git -C photon diff --stat
 
       # The project asks for an Amazon JDK 21 daemon.
       - uses: actions/setup-java@v4
@@ -91,6 +169,7 @@ jobs:
         id: pkg
         env:
           SRC_SHA: ${{ steps.src.outputs.sha }}
+          PATCH_SUFFIX: ${{ inputs.patch_50mp && '-50mp' || '' }}
         run: |
           APK="$(find photon/app/build/outputs/apk/default/release -name '*.apk' | head -n 1)"
           [ -n "$APK" ] || { echo "no APK produced" >&2; exit 1; }
@@ -104,7 +183,7 @@ jobs:
           echo "package=$PKGNAME" >> "$GITHUB_OUTPUT"
           echo "vcode=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")" >> "$GITHUB_OUTPUT"
           VNAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
-          echo "version=${VNAME}-$(echo "$SRC_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          echo "version=${VNAME}-$(echo "$SRC_SHA" | cut -c1-7)${PATCH_SUFFIX}" >> "$GITHUB_OUTPUT"
           ls -l "$APK"
 
       - name: Keep the raw APK (in case a later step fails)
@@ -114,14 +193,28 @@ jobs:
           path: ${{ steps.pkg.outputs.apk }}
           if-no-files-found: error
 
+      - name: Get the HAL patch module
+        if: ${{ inputs.merge_hal }}
+        uses: actions/download-artifact@v4
+        with:
+          name: hal-module
+          path: hal_in
+
       - name: Package module
         env:
+          MERGE_HAL: ${{ inputs.merge_hal }}
           APK: ${{ steps.pkg.outputs.apk }}
           PKG: ${{ steps.pkg.outputs.package }}
           VERSION: ${{ steps.pkg.outputs.version }}
           VCODE: ${{ steps.pkg.outputs.vcode }}
           SRC: ${{ inputs.photon_repo }}@${{ steps.src.outputs.sha }}
         run: |
+          HAL_ARGS=""
+          if [ "$MERGE_HAL" = "true" ]; then
+            HAL_ZIP="$(ls hal_in/*.zip | head -n 1)"
+            [ -n "$HAL_ZIP" ] || { echo "no HAL zip" >&2; exit 1; }
+            HAL_ARGS="--hal-zip $HAL_ZIP --hal-template module_template"
+          fi
           python3 tools/build_photon_module.py \
             --apk "$APK" \
             --template photon_module \
@@ -129,7 +222,8 @@ jobs:
             --package "$PKG" \
             --version "$VERSION" \
             --version-code "$VCODE" \
-            --source "$SRC"
+            --source "$SRC" \
+            $HAL_ARGS
           ( cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt )
           unzip -l out/*.zip
 
