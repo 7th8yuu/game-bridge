@@ -39,3 +39,11 @@ With the switch on the still is a single 8160x6120 YUV frame and the capture Ima
 
 Whether the HAL really remosaics at that size is not verified. Remove the older modules
 (`a05_camera_50mp`, `photoncamera_replace_wingcam`) before flashing this one.
+
+## Removing WingCam for real
+
+Hiding the app folder (`.replace` / opaque overlay) is not always enough, so the module also
+ships `service.sh`: on each boot it runs `pm uninstall -k --user 0 <WingCam package>` for the
+packages that `customize.sh` found (`wingcam_pkgs.txt`, log in `service.log`). It keeps the
+data and is reversible: `cmd package install-existing --user 0 com.sec.android.app.camera`.
+Removing the module runs `uninstall.sh`, which does that for you (best effort).

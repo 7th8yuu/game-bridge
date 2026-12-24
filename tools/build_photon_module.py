@@ -150,6 +150,10 @@ def main():
         add(z, "package.txt", (args.package + "\n").encode(), 0o644)
         add(z, "build_info.txt", info.encode(), 0o644)
         add(z, "customize.sh", install_script, 0o755)
+        for extra in ("service.sh", "uninstall.sh"):
+            extra_path = os.path.join(args.template, extra)
+            if os.path.isfile(extra_path):
+                add(z, extra, open(extra_path, "rb").read(), 0o755)
         if hal is not None:
             for name in sorted(hal):
                 add(z, name, hal[name], 0o644)

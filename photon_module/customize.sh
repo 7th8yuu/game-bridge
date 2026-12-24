@@ -62,6 +62,7 @@ replace_dir() {
 
 REPLACED=0
 : > "$MODPATH/replaced.txt"
+: > "$MODPATH/wingcam_pkgs.txt"   # service.sh uninstalls these for user 0 on every boot
 while IFS= read -r LINE; do
   [ -n "$LINE" ] || continue
   P="${LINE#package:}"
@@ -71,6 +72,10 @@ while IFS= read -r LINE; do
   PARENT="${DIR%/*}"; PARENT="${PARENT##*/}"
   ROOT="${DIR#/}"; ROOT="${ROOT%%/*}"
   ui_print "- Thấy: $APK ($WPKG)"
+  case "$WPKG" in
+    ""|"?"|"$PKG"|*[!A-Za-z0-9._]*) ;;
+    *) echo "$WPKG" >> "$MODPATH/wingcam_pkgs.txt" ;;
+  esac
 
   case "$APK" in
     /data/*)
@@ -106,5 +111,9 @@ fi
 
 set_perm_recursive "$MODPATH/system/app/PhotonCamera" 0 0 0755 0644 u:object_r:system_file:s0
 
+if [ -s "$MODPATH/wingcam_pkgs.txt" ]; then
+  ui_print "- Sau khi khởi động, module còn chạy: pm uninstall --user 0 (xóa WingCam khỏi máy)."
+  ui_print "- Khôi phục: cmd package install-existing --user 0 <tên gói>"
+fi
 ui_print "- Xong. Khởi động lại máy."
 ui_print "- Mở PhotonCamera và cấp quyền Camera, Mic, Vị trí, Ảnh."
