@@ -1,19 +1,20 @@
 diff --git a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
-index a719b41..6b54ff1 100644
+index a719b41..ff06794 100644
 --- a/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
 +++ b/app/src/main/java/com/hinnka/mycamera/camera/Camera2Controller.kt
-@@ -101,6 +101,10 @@ sealed interface EnhancedStabilizationFallback {
+@@ -101,6 +101,11 @@ sealed interface EnhancedStabilizationFallback {
  class Camera2Controller(private val context: Context) {
  
      companion object {
 +        private const val MTK_REMOSAIC_KEY = "com.mediatek.control.capture.remosaicenable"
++        private const val MTK_MFB_MODE_KEY = "com.mediatek.mfnrfeature.mfbmode"
 +        private const val NON_50MP_MAX_WIDTH = 5000
 +        private const val FULL_RES_MIN_WIDTH = 6000
 +        private const val FULL_RES_READER_MAX_IMAGES = 3
          private const val TAG = "Camera2Controller"
  
          // 自定义错误代码
-@@ -954,9 +958,9 @@ class Camera2Controller(private val context: Context) {
+@@ -954,9 +959,9 @@ class Camera2Controller(private val context: Context) {
          val requested = frameCount - cachedFrames.size
          check(requested >= 0)
          var occupied = openImagesCount.get() + reservedImageCount()
@@ -25,7 +26,7 @@ index a719b41..6b54ff1 100644
                  return null
              }
              occupied = openImagesCount.get() + reservedImageCount()
-@@ -1577,7 +1581,13 @@ class Camera2Controller(private val context: Context) {
+@@ -1577,7 +1582,13 @@ class Camera2Controller(private val context: Context) {
          }
      }
  
@@ -40,7 +41,7 @@ index a719b41..6b54ff1 100644
  
      private fun captureImageRequestCount(state: CameraState, reader: ImageReader): Int = when {
          shouldUseJpgMaxHdrCapture(state, isRawCaptureReader(reader)) && !shouldUseMultiFrameTorch(state) ->
-@@ -3462,7 +3472,9 @@ class Camera2Controller(private val context: Context) {
+@@ -3462,7 +3473,9 @@ class Camera2Controller(private val context: Context) {
                          outputCharacteristicsForStreams,
                          aspectRatio,
                          captureFormat,
@@ -51,7 +52,7 @@ index a719b41..6b54ff1 100644
                      )
                  }
                  val captureSize = ultraProfile?.captureSize ?: rawOutput?.size ?: captureSizeSelection!!.size
-@@ -3491,7 +3503,7 @@ class Camera2Controller(private val context: Context) {
+@@ -3491,7 +3504,7 @@ class Camera2Controller(private val context: Context) {
                      currentCaptureSize = captureSize
                  )
  
@@ -60,7 +61,7 @@ index a719b41..6b54ff1 100644
                  imageReaderMaxImages = readerMaxImages
  
                  PLog.d(
-@@ -5179,6 +5191,11 @@ class Camera2Controller(private val context: Context) {
+@@ -5179,6 +5192,11 @@ class Camera2Controller(private val context: Context) {
          if (ultraProfile == null) {
              applyVendorCaptureSettings(builder, isCapture)
              applyCustomVendorCaptureRequestKeys(builder, isCapture)
@@ -72,7 +73,7 @@ index a719b41..6b54ff1 100644
          } else if (!isCapture) {
              ultraProfile.applyPreviewParameters(builder)
          }
-@@ -5350,6 +5367,27 @@ class Camera2Controller(private val context: Context) {
+@@ -5350,6 +5368,34 @@ class Camera2Controller(private val context: Context) {
          }
      }
  
@@ -95,12 +96,19 @@ index a719b41..6b54ff1 100644
 +                PLog.w(TAG, "Failed to apply 50MP remosaic key: $MTK_REMOSAIC_KEY", e2)
 +            }
 +        }
++        // The HAL's own MFNR would pull 4 more full-resolution frames per shot (RAM spike).
++        try {
++            builder.set(CaptureRequest.Key(MTK_MFB_MODE_KEY, Int::class.java), 0)
++            PLog.d(TAG, "Applied 50MP single-frame key: $MTK_MFB_MODE_KEY=0")
++        } catch (e: Exception) {
++            PLog.w(TAG, "HAL MFNR key not accepted: $MTK_MFB_MODE_KEY", e)
++        }
 +    }
 +
      private fun applyCustomVendorCaptureRequestKeys(
          builder: CaptureRequest.Builder,
          isCapture: Boolean
-@@ -10662,6 +10700,21 @@ class Camera2Controller(private val context: Context) {
+@@ -10662,6 +10708,21 @@ class Camera2Controller(private val context: Context) {
          _state.value = _state.value.copy(useP010 = enabled)
      }
  
@@ -122,7 +130,7 @@ index a719b41..6b54ff1 100644
      fun setUseP3ColorSpace(enabled: Boolean) {
          _state.value = _state.value.copy(useP3ColorSpace = enabled)
      }
-@@ -10800,7 +10853,7 @@ class Camera2Controller(private val context: Context) {
+@@ -10800,7 +10861,7 @@ class Camera2Controller(private val context: Context) {
  
      private fun checkBurstCaptureContinue(photoCaptureOptions: PhotoCaptureOptions) {
          if (!state.value.burstCapturing) return
